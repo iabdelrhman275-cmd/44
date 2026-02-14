@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <title>تحدي الأساطير 5000 👑</title>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700;900&display=swap" rel="stylesheet">
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+    <style>
+        :root { --main: #c0392b; --accent: #f1c40f; --dark: #0a0a0a; --win: #27ae60; --wrong: #e74c3c; --blue: #2980b9; }
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Cairo', sans-serif; }
+        body { background: var(--dark); color: white; height: 100vh; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+        .container { width: 95%; max-width: 650px; background: #151515; padding: 25px; border-radius: 20px; border: 4px solid var(--main); text-align: center; max-height: 95vh; overflow-y: auto; }
+        .screen { display: none; flex-direction: column; gap: 15px; }
+        .active { display: flex; }
+        .p-card { background: #000; padding: 12px; border-radius: 10px; border: 1px solid #333; display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+        .btn { padding: 15px; border-radius: 12px; border: none; cursor: pointer; font-weight: 900; font-size: 1.1rem; background: var(--main); color: white; transition: 0.3s; width: 100%; }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        input { padding: 15px; border-radius: 10px; border: 2px solid #333; background: #000; color: #fff; text-align: center; font-size: 1.2rem; width: 100%; }
+        .opt { background: #222; padding: 12px; border-radius: 10px; cursor: pointer; border: 2px solid #444; margin: 5px 0; transition: 0.2s; position: relative; text-align: right; padding-right: 45px; }
+        .opt.selected { border-color: var(--accent); background: #333; }
+        .opt.correct { border-color: var(--win) !important; background: rgba(39, 174, 96, 0.2) !important; }
+        .opt.correct::after { content: "✓"; position: absolute; right: 15px; color: var(--win); font-size: 1.5rem; }
+        .opt.incorrect { border-color: var(--wrong) !important; background: rgba(231, 76, 60, 0.2) !important; }
+        .opt.incorrect::after { content: "✕"; position: absolute; right: 15px; color: var(--wrong); font-size: 1.5rem; }
+        #timer-bar { width: 100%; height: 10px; background: #222; border-radius: 5px; overflow: hidden; margin: 10px 0; }
+        #timer-fill { width: 100%; height: 100%; background: var(--accent); }
+        .stat-badge { background: #333; padding: 5px 10px; border-radius: 5px; font-size: 0.8rem; color: var(--accent); }
+        #countdown-box { font-size: 6rem; color: var(--accent); margin: 10px 0; font-weight: 900; text-shadow: 0 0 30px var(--main); transition: transform 0.2s; min-height: 100px; }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <div id="home" class="screen active">
+            <h1 style="color: var(--accent);">تحدي الأساطير 💀</h1>
+            <input type="text" id="p-name" placeholder="ادخل اسمك">
+            <button class="btn" onclick="initRoom('create')">إنشاء غرفة</button>
+            <div style="color: #444;">--- أو ---</div>
+            <input type="text" id="join-code" placeholder="كود الغرفة">
+            <button class="btn" style="background:var(--blue)" onclick="initRoom('join')">دخول الغرفة</button>
+        </div>
+
+        <div id="lobby" class="screen">
+            <h2>الكود: <span id="display-code" style="color:var(--accent)">----</span> <span id="p-count" class="stat-badge">0 لاعبين</span></h2>
+            <div id="countdown-box"></div>
+            <div id="player-list"></div>
+            <button id="ready-btn" class="btn" style="background:var(--win)" onclick="toggleReady()">أنا مستعد ✅</button>
+        </div>
+
+        <div id="game" class="screen">
+            <div style="display:flex; justify-content:space-between; align-items:center; font-size: 0.9rem;">
+                <span id="q-counter">سؤال 1/10</span>
+                <span id="ans-tracker" class="stat-badge">تم الإجابة 0/0</span>
+                <span id="score-live">نقاطي: 0</span>
+            </div>
+            <div id="timer-bar"><div id="timer-fill"></div></div>
+            <div id="question-area">
+                <h3 id="q-text" style="margin: 15px 0;"></h3>
+            </div>
+            <div id="options"></div>
+            <button id="submit-btn" class="btn" style="background:var(--win); margin-top:10px;" onclick="processAnswer()" disabled>تأكيد الإجابة</button>
+        </div>
+
+        <div id="result" class="screen">
+            <h1 style="color: var(--accent);">الترتيب النهائي 🏆</h1>
+            <div id="leaderboard"></div>
+            <button class="btn" style="background: var(--blue); margin-top: 20px;" onclick="restartGame()">جولة جديدة (أسئلة مختلفة) 🔄</button>
+        </div>
+    </div>
+
+<script>
+    const firebaseConfig = { databaseURL: "https://legendchallenge-37b76-default-rtdb.europe-west1.firebasedatabase.app" };
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    let myId = "p_" + Math.random().toString(36).substr(2, 5);
+    let roomCode, myName, myScore = 0, qIdx = -1, tempChoice = -1, amIReady = false, countdownInterval;
+    let isTransitioning = false;
+
+    const questionBank = [
+        {q: "ما هي الدولة الوحيدة في العالم التي لا تمتلك علماً مستطيلاً أو مربعاً؟", o: ["نيبال", "بوتان", "سويسرا", "الفاتيكان"], c: 0},
+        {q: "أي دولة كانت أول عضو ينسحب من الاتحاد الأوروبي (قبل بريكست)؟", o: ["النرويج", "جرينلاند", "آيسلندا", "الجزائر"], c: 1},
+        {q: "ما هي أصغر دولة في الكومنولث من حيث المساحة؟", o: ["ناورو", "توفالو", "المالديف", "مالطا"], c: 0},
+        {q: "كم عدد النجوم في علم الاتحاد الأوروبي؟", o: ["12", "15", "27", "10"], c: 0},
+        {q: "أي مدينة تعتبر العاصمة الإدارية للاتحاد الأفريقي؟", o: ["القاهرة", "أديس أبابا", "نيروبي", "لاغوس"], c: 1},
+        {q: "ما هو الرمز الذي يتوسط علم كازاخستان؟", o: ["صقر وشمس", "هلال ونجمة", "تنين", "أسد"], c: 0},
+        {q: "أي دولة يمر بها خط الاستواء وخط غرينتش معاً؟", o: ["غانا", "البرازيل", "إندونيسيا", "مالي"], c: 0},
+        {q: "ما هو العلم الوطني الوحيد الذي يصور سلاح كلاشينكوف؟", o: ["موزمبيق", "أنغولا", "فيتنام", "زيمبابوي"], c: 0},
+        {q: "أي دولة تمتلك أكبر عدد من الجزر في العالم؟", o: ["السويد", "إندونيسيا", "الفلبين", "اليابان"], c: 0},
+        {q: "ما هي الدولة التي تمتلك أطول حدود برية متواصلة مع دولة واحدة؟", o: ["كندا", "روسيا", "الصين", "البرازيل"], c: 0},
+        {q: "ما هي أعمق نقطة في المحيطات؟", o: ["خندق ماريانا", "خندق تونجا", "خندق بورتوريكو", "خندق جاوة"], c: 0},
+        {q: "أي كوكب يلقب بالكوكب الأحمر؟", o: ["المريخ", "المشتري", "زحل", "الزهرة"], c: 0}
+    ];
+
+    function initRoom(type) {
+        myName = document.getElementById('p-name').value;
+        if(!myName) return alert("ادخل اسمك!");
+        roomCode = (type === 'create') ? Math.floor(1000 + Math.random() * 9000).toString() : document.getElementById('join-code').value;
+        document.getElementById('display-code').innerText = roomCode;
+        showScreen('lobby');
+
+        const roomRef = db.ref('rooms/' + roomCode);
+        roomRef.child('players/' + myId).set({ name: myName, score: 0, answered: false, ready: false });
+        roomRef.child('players/' + myId).onDisconnect().remove();
+
+        roomRef.on('value', (snap) => {
+            const data = snap.val();
+            if(!data) return;
+            const playersArr = data.players ? Object.entries(data.players) : [];
+            
+            document.getElementById('p-count').innerText = `${playersArr.length} لاعبين`;
+            document.getElementById('player-list').innerHTML = playersArr.map(([id, p]) => `
+                <div class="p-card"><span>${p.name}</span><span>${p.ready?'✅':'⌛'}</span></div>
+            `).join('');
+
+            const answeredCount = playersArr.filter(([id, p]) => p.answered).length;
+            document.getElementById('ans-tracker').innerText = `تم الإجابة ${answeredCount}/${playersArr.length}`;
+
+            // إذا تم تصفير الغرفة، عد للوبي
+            if(data.status === 'lobby' || !data.status) {
+                showScreen('lobby');
+                resetLocalState();
+            }
+
+            const allReady = playersArr.length >= 2 && playersArr.every(([id, p]) => p.ready);
+            if(allReady && !data.startTime && data.status !== 'playing') {
+                // توليد أسئلة عشوائية جديدة عند كل بداية
+                let indices = [...Array(questionBank.length).keys()].sort(() => Math.random() - 0.5).slice(0, 10);
+                roomRef.update({ startTime: Date.now() + 15000, questionOrder: indices, status: 'waiting' });
+            }
+
+            if(data.startTime && !countdownInterval && data.status !== 'playing') {
+                startLocalCountdown(data.startTime, playersArr[0][0]);
+            }
+
+            if(data.status === 'playing') {
+                sessionQs = data.questionOrder.map(idx => questionBank[idx]);
+                if(data.currentQ !== qIdx) {
+                    qIdx = data.currentQ;
+                    isTransitioning = false;
+                    if(qIdx < 10) renderQuestion();
+                    else renderFinal(playersArr);
+                }
+                
+                const allAnswered = playersArr.every(([id, p]) => p.answered);
+                if(allAnswered && myId === playersArr[0][0] && !isTransitioning && qIdx < 10) {
+                    isTransitioning = true;
+                    setTimeout(() => {
+                        playersArr.forEach(([id, p]) => db.ref(`rooms/${roomCode}/players/${id}`).update({ answered: false }));
+                        roomRef.update({ currentQ: qIdx + 1 });
+                    }, 3000);
+                }
+                showScreen('game');
+            }
+        });
+    }
+
+    function resetLocalState() {
+        clearInterval(countdownInterval);
+        countdownInterval = null;
+        document.getElementById('countdown-box').innerText = "";
+        qIdx = -1;
+        myScore = 0;
+        document.getElementById('score-live').innerText = `نقاطي: 0`;
+        amIReady = false;
+        document.getElementById('ready-btn').innerText = "أنا مستعد ✅";
+    }
+
+    function startLocalCountdown(targetTime, adminId) {
+        countdownInterval = setInterval(() => {
+            let now = Date.now();
+            let left = Math.ceil((targetTime - now) / 1000);
+            if(left >= 0) {
+                document.getElementById('countdown-box').innerText = left;
+            } else {
+                clearInterval(countdownInterval);
+                document.getElementById('countdown-box').innerText = "🔥";
+                if(myId === adminId) db.ref('rooms/' + roomCode).update({ status: 'playing', currentQ: 0 });
+            }
+        }, 1000);
+    }
+
+    function toggleReady() {
+        amIReady = !amIReady;
+        db.ref('rooms/' + roomCode + '/players/' + myId).update({ ready: amIReady });
+        document.getElementById('ready-btn').innerText = amIReady ? "إلغاء الجاهزية" : "أنا مستعد ✅";
+    }
+
+    function renderQuestion() {
+        tempChoice = -1;
+        const q = sessionQs[qIdx];
+        document.getElementById('q-counter').innerText = `سؤال ${qIdx + 1}/10`;
+        document.getElementById('q-text').innerText = q.q;
+        document.getElementById('submit-btn').disabled = true;
+        document.getElementById('submit-btn').innerText = "تأكيد الإجابة";
+        document.getElementById('options').innerHTML = q.o.map((o, i) => `<div class="opt" id="opt-${i}" onclick="select(${i})">${o}</div>`).join('');
+        
+        let fill = document.getElementById('timer-fill');
+        fill.style.transition = 'none'; fill.style.width = '100%';
+        setTimeout(() => { fill.style.transition = 'width 15s linear'; fill.style.width = '0%'; }, 100);
+    }
+
+    function select(i) {
+        if(isTransitioning) return;
+        tempChoice = i;
+        document.querySelectorAll('.opt').forEach(el => el.classList.remove('selected'));
+        document.getElementById('opt-'+i).classList.add('selected');
+        document.getElementById('submit-btn').disabled = false;
+    }
+
+    function processAnswer() {
+        if(tempChoice === -1) return;
+        const correct = sessionQs[qIdx].c;
+        document.querySelectorAll('.opt').forEach((el, i) => {
+            if(i === correct) el.classList.add('correct');
+            if(i === tempChoice && i !== correct) el.classList.add('incorrect');
+        });
+        if(tempChoice === correct) {
+            myScore += 100;
+            document.getElementById('score-live').innerText = `نقاطي: ${myScore}`;
+        }
+        document.getElementById('submit-btn').disabled = true;
+        document.getElementById('submit-btn').innerText = "تم الإرسال";
+        db.ref('rooms/' + roomCode + '/players/' + myId).update({ score: myScore, answered: true });
+    }
+
+    function renderFinal(playersArr) {
+        showScreen('result');
+        const sorted = playersArr.map(p => p[1]).sort((a,b) => b.score - a.score);
+        document.getElementById('leaderboard').innerHTML = sorted.map((p, i) => `
+            <div class="p-card" style="border: 2px solid ${i===0?'var(--accent)':'#333'}">
+                <span>${i===0?'👑 FIRST: ': (i+1)+'. '} ${p.name}</span>
+                <span>${p.score} نقطة</span>
+            </div>
+        `).join('');
+    }
+
+    function restartGame() {
+        const roomRef = db.ref('rooms/' + roomCode);
+        // تصفير بيانات الغرفة بالكامل
+        roomRef.update({
+            status: 'lobby',
+            startTime: null,
+            currentQ: -1,
+            questionOrder: null
+        });
+        // تصفير نقاط وجاهزية اللاعبين
+        db.ref(`rooms/${roomCode}/players`).once('value', snap => {
+            const players = snap.val();
+            for(let id in players) {
+                db.ref(`rooms/${roomCode}/players/${id}`).update({ score: 0, ready: false, answered: false });
+            }
+        });
+    }
+
+    function showScreen(id) {
+        document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+        document.getElementById(id).classList.add('active');
+    }
+</script>
+</body>
+</html>
